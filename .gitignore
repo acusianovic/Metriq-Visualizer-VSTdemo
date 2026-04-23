@@ -8,3 +8,5 @@ __pycache__/
 *.wav
 *.tmp
 .DS_Store
+prototype_vst/build/
+prototype_vst/externals/JUCE/

@@ -65,6 +65,12 @@ Or:
 ./run_linux.sh
 ```
 
+## Native plugin prototype
+
+A first JUCE-based live plugin prototype now lives in [prototype_vst/README.md](/Users/kuzix/Metriq-Visualizer/prototype_vst/README.md).
+
+That prototype is the beginning of the Ableton/VST path: it is separate from the Python desktop app and focuses on live host audio input, streaming analysis, and an embedded plugin UI.
+
 ## License
 The source code in this package is licensed under MPL 2.0. See `LICENSE`.
 
