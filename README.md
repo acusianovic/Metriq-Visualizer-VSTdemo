@@ -69,7 +69,13 @@ Or:
 
 A first JUCE-based live plugin prototype now lives in [prototype_vst/README.md](/Users/kuzix/Metriq-Visualizer/prototype_vst/README.md).
 
-That prototype is the beginning of the Ableton/VST path: it is separate from the Python desktop app and focuses on live host audio input, streaming analysis, and an embedded plugin UI.
+That prototype is the beginning of the Ableton/VST path: it is separate from the Python desktop app and focuses on live host audio input, streaming analysis, a native embedded UI, and a preset-driven realtime 3D visualizer.
+
+Today the plugin prototype includes:
+- JUCE `VST3` and `Standalone` targets
+- A realtime feature extractor for loudness, spectral, pitch, chroma, onset, and MFCC-like traces
+- A host-embedded 3D visualization panel with preset, normalization, zoom, orbit, glow, decay-length, and axis-range controls
+- A versioned build/install flow driven by `prototype_vst/VST_VERSION.txt` and `prototype_vst/build_and_install_vst3.sh`
 
 ## License
 The source code in this package is licensed under MPL 2.0. See `LICENSE`.

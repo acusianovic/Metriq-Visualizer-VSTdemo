@@ -7,21 +7,29 @@ This folder is a first native-plugin prototype for turning Metriq's visual langu
 - Builds as a JUCE audio plugin target (`VST3` + `Standalone`)
 - Passes audio through unchanged
 - Captures live input from the DAW/plugin host
-- Computes a few lightweight streaming features:
+- Computes a larger realtime feature set in the plugin process, including:
   - RMS energy
-  - spectral centroid
-  - dominant-bin estimate
+  - zero-crossing rate
+  - spectral centroid / bandwidth / rolloff / flatness
+  - spectral flux and onset strength
+  - dominant frequency and pitch estimate
+  - chroma summary, chroma entropy, spectral contrast
+  - lightweight MFCC-derived traces
 - Renders a plugin editor with:
-  - scrolling waveform
-  - energy history
-  - live status cards
+  - a preset-driven 3D geometry viewport
+  - orbit, zoom, glow, decay-length, and axis-range controls
+  - normalization modes (`Z-Score`, `Fixed`, `Hybrid`)
+  - a taller, more compact control layout
+  - a live geometry trail driven by recent feature history
+  - longer-lived trail rendering and expanded glow/decay ranges for visual tuning
 
 ## What it is not yet
 
 - Not a port of the Python desktop app
 - Not using the existing `librosa` pipeline
-- Not yet reproducing the 3D point-cloud renderer
-- Not yet tested in Ableton from this repo
+- Not yet sharing project/preset/state formats with the Python app
+- Not yet using the desktop app's OpenGL renderer or export pipeline
+- Not yet a full parity recreation of the desktop visualizer
 
 That split is intentional: a DAW plugin needs a realtime-safe engine, and the current Python/Qt app is built around offline file analysis and desktop UI primitives.
 
@@ -40,8 +48,15 @@ You also need `cmake` and a working C++ toolchain.
 
 ```bash
 cd prototype_vst
-cmake -B build -S . -DJUCE_DIR=/path/to/JUCE
-cmake --build build --config Release
+./build_and_install_vst3.sh -DJUCE_DIR=/path/to/JUCE
+```
+
+That wrapper increments `VST_VERSION.txt` before configuring and installing, so every build lands as a new plugin version and helps avoid a host reusing an older prototype identity.
+
+Current version source:
+
+```text
+prototype_vst/VST_VERSION.txt
 ```
 
 On macOS, the VST3 target is automatically re-signed after JUCE writes its
@@ -50,17 +65,27 @@ On macOS, the VST3 target is automatically re-signed after JUCE writes its
 On macOS, the generated VST3 normally lands under a path like:
 
 ```text
-build/MetriqVisualizerPrototype_artefacts/Release/VST3/Metriq Visualizer Prototype.vst3
+build/MetriqVisualizerPrototype_artefacts/VST3/Metriq Visualizer Prototype 3D vX.Y.Z.vst3
 ```
 
 To build and install the signed VST3 into the system plugin folder in one step:
 
 ```bash
 cd prototype_vst
-cmake --build build --config Release --target install_vst3
+./build_and_install_vst3.sh
 ```
 
 That target installs to `/Library/Audio/Plug-Ins/VST3`, so it may prompt for elevated permissions depending on how you run it.
+
+The install target also removes older `Metriq Visualizer Prototype*.vst3` bundles first, so hosts see the newest version as a clean browser entry instead of reusing a stale prototype identity.
+
+## Current architecture notes
+
+- `src/LiveFeatureExtractor.h` owns the realtime-safe rolling analysis pipeline and snapshot history.
+- That extractor now stabilizes incoming feature frames before they enter the visible history, so the UI receives steadier live data.
+- `src/PluginProcessor.*` keeps audio-thread work minimal and forwards snapshots to the UI.
+- `src/PluginEditor.*` renders the current 3D visualization and exposes the prototype controls, including trail glow and decay-length tuning.
+- `CMakeLists.txt` reads `VST_VERSION.txt` so the built product name and bundle identifier change with each version bump.
 
 ## Why this prototype matters
 
@@ -73,7 +98,8 @@ This proves the hard architectural shift we need for Ableton:
 
 ## Good next steps
 
-- Add user parameters for mapping and sensitivity
-- Replace the simple bars with a geometry renderer
-- Add a preset/state layer compatible with plugin automation
-- Validate in Ableton Live and tune redraw/performance
+- Add automatable plugin parameters instead of editor-only controls
+- Move preset definitions into a reusable state/model layer
+- Clean up trace steadiness in `Hybrid` mode so it feels more predictable across different source material
+- Validate host behavior across more DAWs and plugin rescans
+- Tune redraw cost and feature/update cadence under heavier sessions
