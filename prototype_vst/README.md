@@ -86,6 +86,14 @@ That target installs to `/Library/Audio/Plug-Ins/VST3`, so it may prompt for ele
 
 The install target also removes older `Metriq Visualizer Prototype*.vst3` bundles first, so hosts see the newest version as a clean browser entry instead of reusing a stale prototype identity.
 
+## Prebuilt macOS VST3
+
+The `dist/` folder includes a zipped macOS VST3 build for quick testing:
+
+- `dist/Metriq Visualizer Prototype 3D v0.2.32-macOS.vst3.zip`
+
+Unzip it and copy the `.vst3` bundle into `~/Library/Audio/Plug-Ins/VST3` or `/Library/Audio/Plug-Ins/VST3`, then rescan plugins in your DAW. This binary is ad-hoc signed but not Apple Developer ID notarized, so some Macs or hosts may require manual security approval before loading it.
+
 ## Current architecture notes
 
 - `src/LiveFeatureExtractor.h` owns the realtime-safe rolling analysis pipeline and snapshot history.
