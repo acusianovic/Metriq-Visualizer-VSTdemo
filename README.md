@@ -67,7 +67,7 @@ Or:
 
 ## Native plugin prototype
 
-A first JUCE-based live plugin prototype now lives in [prototype_vst/README.md](/Users/kuzix/Metriq-Visualizer/prototype_vst/README.md).
+A first JUCE-based live plugin prototype now lives in [prototype_vst/README.md](prototype_vst/README.md).
 
 That prototype is the beginning of the Ableton/VST path: it is separate from the Python desktop app and focuses on live host audio input, streaming analysis, a native embedded UI, and a preset-driven realtime 3D visualizer.
 
