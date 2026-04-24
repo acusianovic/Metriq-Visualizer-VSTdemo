@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <memory>
 #include <numeric>
 #include <vector>
 
@@ -13,14 +15,17 @@
 class LiveFeatureExtractor
 {
 public:
-    static constexpr int fftOrder = 11;
-    static constexpr int fftSize = 1 << fftOrder;
-    static constexpr int ringSize = fftSize * 8;
-    static constexpr int hopSize = fftSize / 4;
+    static constexpr int minFftOrder = 9;
+    static constexpr int defaultFftOrder = 11;
+    static constexpr int maxFftOrder = 13;
+    static constexpr int maxFftSize = 1 << maxFftOrder;
+    static constexpr int ringSize = maxFftSize * 8;
+    static constexpr int maxHopSize = maxFftSize / 4;
     static constexpr int waveformPoints = 256;
-    static constexpr int historyPoints = 192;
+    static constexpr int historyPoints = 320;
     static constexpr int melBands = 20;
     static constexpr int contrastBands = 6;
+    static constexpr int maxFramesPerUpdate = 3;
 
     struct Snapshot
     {
@@ -35,11 +40,19 @@ public:
         std::array<float, historyPoints> onsetHistory {};
         std::array<float, historyPoints> dominantHzHistory {};
         std::array<float, historyPoints> pitchHzHistory {};
+        std::array<float, historyPoints> spectralLoudnessHistory {};
         std::array<float, historyPoints> chromaMeanHistory {};
         std::array<float, historyPoints> chromaEntropyHistory {};
         std::array<float, historyPoints> contrastHistory {};
         std::array<float, historyPoints> mfcc1History {};
         std::array<float, historyPoints> mfcc2History {};
+        std::array<float, historyPoints> envelopeHistory {};
+        std::array<float, historyPoints> transientEnergyHistory {};
+        std::array<float, historyPoints> spectralMotionHistory {};
+        std::array<float, historyPoints> tonalStabilityHistory {};
+        std::array<float, historyPoints> textureDensityHistory {};
+        std::array<float, historyPoints> lowHighBalanceHistory {};
+        std::array<uint64_t, historyPoints> frameIds {};
         float rms = 0.0f;
         float zcr = 0.0f;
         float centroidHz = 0.0f;
@@ -50,31 +63,39 @@ public:
         float onsetStrength = 0.0f;
         float dominantHz = 0.0f;
         float pitchHz = 0.0f;
+        float spectralLoudness = 0.0f;
         float chromaMean = 0.0f;
         float chromaEntropy = 0.0f;
         float spectralContrast = 0.0f;
         float mfcc1 = 0.0f;
         float mfcc2 = 0.0f;
+        float envelope = 0.0f;
+        float transientEnergy = 0.0f;
+        float spectralMotion = 0.0f;
+        float tonalStability = 0.0f;
+        float textureDensity = 0.0f;
+        float lowHighBalance = 0.0f;
         float peak = 0.0f;
         double sampleRate = 44100.0;
+        int fftSize = 1 << defaultFftOrder;
         int validHistoryPoints = 0;
+        uint64_t latestFrameId = 0;
         bool hasSignal = false;
     };
 
     LiveFeatureExtractor()
         : ringFifo(ringSize),
-          ringData(1, ringSize),
-          fft(fftOrder),
-          window(fftSize, juce::dsp::WindowingFunction<float>::hann, true)
+          ringData(1, ringSize)
     {
-        rollingFrame.resize(fftSize, 0.0f);
-        fftInput.resize(fftSize * 2, 0.0f);
-        hopScratch.resize(hopSize, 0.0f);
-        prevMagnitudes.resize((size_t) (fftSize / 2), 0.0f);
-        prevNormalizedMagnitudes.resize((size_t) (fftSize / 2), 0.0f);
+        rollingFrame.resize((size_t) maxFftSize, 0.0f);
+        fftInput.resize((size_t) maxFftSize * 2u, 0.0f);
+        hopScratch.resize((size_t) maxHopSize, 0.0f);
+        prevMagnitudes.resize((size_t) (maxFftSize / 2), 0.0f);
+        prevNormalizedMagnitudes.resize((size_t) (maxFftSize / 2), 0.0f);
         prevMelSpectrum.resize((size_t) melBands, 0.0f);
         melFilterBank.resize((size_t) melBands);
         dctMatrix.resize((size_t) 13);
+        rebuildFftState(defaultFftOrder);
         buildAnalysisTables();
     }
 
@@ -86,6 +107,7 @@ public:
         {
             const juce::SpinLock::ScopedLockType lock(snapshotLock);
             snapshot.sampleRate = sampleRate;
+            snapshot.fftSize = currentFftSize;
         }
     }
 
@@ -101,10 +123,12 @@ public:
         std::fill(prevMelSpectrum.begin(), prevMelSpectrum.end(), 0.0f);
         historyWriteIndex = 0;
         historySize = 0;
+        nextFrameId = 1;
         previousStableFrame = {};
         hasStableFrame = false;
         snapshot = {};
         snapshot.sampleRate = sampleRate;
+        snapshot.fftSize = currentFftSize;
     }
 
     void pushAudioBlock(const juce::AudioBuffer<float>& buffer)
@@ -121,22 +145,28 @@ public:
 
     void update()
     {
-        while (ringFifo.getNumReady() >= hopSize)
+        int processedFrames = 0;
+        while (ringFifo.getNumReady() >= currentHopSize && processedFrames < maxFramesPerUpdate)
         {
             auto* ringRead = ringData.getReadPointer(0);
-            auto scope = ringFifo.read(hopSize);
+            auto scope = ringFifo.read(currentHopSize);
 
             readMono(scope.startIndex1, scope.blockSize1, ringRead, hopScratch.data());
             if (scope.blockSize2 > 0)
                 readMono(scope.startIndex2, scope.blockSize2, ringRead, hopScratch.data() + scope.blockSize1);
 
             shiftRollingFrame();
-            for (int i = 0; i < hopSize; ++i)
-                rollingFrame[(size_t) (fftSize - hopSize + i)] = hopScratch[(size_t) i];
+            for (int i = 0; i < currentHopSize; ++i)
+                rollingFrame[(size_t) (currentFftSize - currentHopSize + i)] = hopScratch[(size_t) i];
 
             pushFeatureFrame(stabilizeFeatureFrame(computeFeatureFrame()));
             rebuildSnapshot();
+            ++processedFrames;
         }
+
+        const auto maxReadySamples = currentHopSize * historyPoints;
+        while (ringFifo.getNumReady() > maxReadySamples)
+            ringFifo.finishedRead(juce::jmin(currentHopSize, ringFifo.getNumReady() - maxReadySamples));
     }
 
     Snapshot getSnapshot() const
@@ -145,11 +175,38 @@ public:
         return snapshot;
     }
 
+    void setFftOrder(int newOrder)
+    {
+        newOrder = juce::jlimit(minFftOrder, maxFftOrder, newOrder);
+        if (newOrder == currentFftOrder)
+            return;
+
+        rebuildFftState(newOrder);
+        buildAnalysisTables();
+        clear();
+        {
+            const juce::SpinLock::ScopedLockType lock(snapshotLock);
+            snapshot.sampleRate = sampleRate;
+            snapshot.fftSize = currentFftSize;
+        }
+    }
+
+    int getFftOrder() const noexcept
+    {
+        return currentFftOrder;
+    }
+
+    int getFftSize() const noexcept
+    {
+        return currentFftSize;
+    }
+
 private:
     static constexpr float minSignalRms = 1.0e-4f;
 
     struct FeatureFrame
     {
+        uint64_t frameId = 0;
         float rms = 0.0f;
         float zcr = 0.0f;
         float centroidHz = 0.0f;
@@ -160,13 +217,39 @@ private:
         float onsetStrength = 0.0f;
         float dominantHz = 0.0f;
         float pitchHz = 0.0f;
+        float spectralLoudness = 0.0f;
         float chromaMean = 0.0f;
         float chromaEntropy = 0.0f;
         float spectralContrast = 0.0f;
         float mfcc1 = 0.0f;
         float mfcc2 = 0.0f;
+        float envelope = 0.0f;
+        float transientEnergy = 0.0f;
+        float spectralMotion = 0.0f;
+        float tonalStability = 0.0f;
+        float textureDensity = 0.0f;
+        float lowHighBalance = 0.0f;
         float peak = 0.0f;
     };
+
+    void updateDerivedFeatures(FeatureFrame& frame) const
+    {
+        const auto nyquist = juce::jmax(1000.0f, (float) sampleRate * 0.5f);
+        const auto centroidNorm = juce::jlimit(0.0f, 1.0f, std::log1p(juce::jmax(0.0f, frame.centroidHz)) / std::log1p(nyquist));
+        const auto bandwidthNorm = juce::jlimit(0.0f, 1.0f, std::log1p(juce::jmax(0.0f, frame.bandwidthHz)) / std::log1p(nyquist));
+        const auto entropyNorm = juce::jlimit(0.0f, 1.0f, frame.chromaEntropy / std::log2(12.0f));
+        const auto loudnessNorm = juce::jlimit(0.0f, 1.0f, (frame.spectralLoudness + 85.0f) / 95.0f);
+        const auto fluxNorm = juce::jlimit(0.0f, 1.0f, frame.spectralFlux / 0.8f);
+        const auto onsetNorm = juce::jlimit(0.0f, 1.0f, frame.onsetStrength / 6.0f);
+        const auto contrastNorm = juce::jlimit(0.0f, 1.0f, frame.spectralContrast / 2.8f);
+
+        frame.envelope = std::sqrt(juce::jmax(0.0f, frame.rms));
+        frame.transientEnergy = 0.62f * onsetNorm + 0.38f * fluxNorm;
+        frame.spectralMotion = 0.50f * fluxNorm + 0.28f * bandwidthNorm + 0.22f * centroidNorm;
+        frame.tonalStability = juce::jlimit(0.0f, 1.0f, (1.0f - entropyNorm) * 0.72f + juce::jlimit(0.0f, 1.0f, frame.chromaMean / 8.0f) * 0.28f);
+        frame.textureDensity = juce::jlimit(0.0f, 1.0f, frame.flatness * 0.58f + contrastNorm * 0.42f);
+        frame.lowHighBalance = juce::jlimit(-1.0f, 1.0f, (loudnessNorm * 1.2f) - (centroidNorm * 1.1f));
+    }
 
     static float ema(float previous, float current, float alpha)
     {
@@ -202,8 +285,9 @@ private:
                 stable.dominantHz = 0.0f;
             }
             previousStableFrame = stable;
+            updateDerivedFeatures(previousStableFrame);
             hasStableFrame = true;
-            return stable;
+            return previousStableFrame;
         }
 
         const auto& prev = previousStableFrame;
@@ -217,6 +301,7 @@ private:
         stable.flatness = ema(prev.flatness, raw.flatness, 0.18f);
         stable.spectralFlux = clampStep(prev.spectralFlux, ema(prev.spectralFlux, raw.spectralFlux, 0.16f), 0.08f);
         stable.onsetStrength = clampStep(prev.onsetStrength, ema(prev.onsetStrength, raw.onsetStrength, 0.14f), 0.18f);
+        stable.spectralLoudness = ema(prev.spectralLoudness, raw.spectralLoudness, 0.22f);
         stable.chromaMean = ema(prev.chromaMean, raw.chromaMean, 0.18f);
         stable.chromaEntropy = ema(prev.chromaEntropy, raw.chromaEntropy, 0.16f);
         stable.spectralContrast = ema(prev.spectralContrast, raw.spectralContrast, 0.16f);
@@ -251,6 +336,7 @@ private:
         if (stable.dominantHz < 1.0f)
             stable.dominantHz = 0.0f;
 
+        updateDerivedFeatures(stable);
         previousStableFrame = stable;
         return stable;
     }
@@ -270,6 +356,15 @@ private:
         return std::log(std::max(value, 1.0e-8f));
     }
 
+    void rebuildFftState(int order)
+    {
+        currentFftOrder = juce::jlimit(minFftOrder, maxFftOrder, order);
+        currentFftSize = 1 << currentFftOrder;
+        currentHopSize = currentFftSize / 4;
+        fft = std::make_unique<juce::dsp::FFT>(currentFftOrder);
+        window = std::make_unique<juce::dsp::WindowingFunction<float>>(currentFftSize, juce::dsp::WindowingFunction<float>::hann, true);
+    }
+
     void buildAnalysisTables()
     {
         const auto nyquist = (float) (sampleRate * 0.5);
@@ -281,7 +376,7 @@ private:
             melPoints[(size_t) i] = melToHz(juce::jmap((float) i, 0.0f, (float) (melBands + 1), minMel, maxMel));
 
         for (auto& band : melFilterBank)
-            band.assign((size_t) (fftSize / 2), 0.0f);
+            band.assign((size_t) (currentFftSize / 2), 0.0f);
 
         for (int band = 0; band < melBands; ++band)
         {
@@ -289,9 +384,9 @@ private:
             const auto centerHz = melPoints[(size_t) band + 1u];
             const auto rightHz = melPoints[(size_t) band + 2u];
 
-            for (int bin = 1; bin < fftSize / 2; ++bin)
+            for (int bin = 1; bin < currentFftSize / 2; ++bin)
             {
-                const auto hz = (float) bin * (float) sampleRate / (float) fftSize;
+                const auto hz = (float) bin * (float) sampleRate / (float) currentFftSize;
                 float weight = 0.0f;
                 if (hz >= leftHz && hz <= centerHz && centerHz > leftHz)
                     weight = (hz - leftHz) / (centerHz - leftHz);
@@ -337,13 +432,13 @@ private:
 
     void shiftRollingFrame()
     {
-        std::move(rollingFrame.begin() + hopSize, rollingFrame.end(), rollingFrame.begin());
+        std::move(rollingFrame.begin() + currentHopSize, rollingFrame.begin() + currentFftSize, rollingFrame.begin());
     }
 
     FeatureFrame computeFeatureFrame()
     {
         FeatureFrame frame;
-        const auto bins = fftSize / 2;
+        const auto bins = currentFftSize / 2;
         std::array<float, 12> chroma {};
         std::array<float, melBands> melSpectrum {};
         std::vector<float> magnitudes((size_t) bins, 0.0f);
@@ -352,7 +447,7 @@ private:
 
         double sumSquares = 0.0;
         int zeroCrossings = 0;
-        for (int i = 0; i < fftSize; ++i)
+        for (int i = 0; i < currentFftSize; ++i)
         {
             const auto value = rollingFrame[(size_t) i];
             frame.peak = juce::jmax(frame.peak, std::abs(value));
@@ -365,13 +460,13 @@ private:
             }
             fftInput[(size_t) i] = value;
         }
-        std::fill(fftInput.begin() + fftSize, fftInput.end(), 0.0f);
+        std::fill(fftInput.begin() + currentFftSize, fftInput.end(), 0.0f);
 
-        frame.rms = std::sqrt((float) (sumSquares / (double) fftSize));
-        frame.zcr = (float) zeroCrossings / (float) fftSize;
+        frame.rms = std::sqrt((float) (sumSquares / (double) currentFftSize));
+        frame.zcr = (float) zeroCrossings / (float) currentFftSize;
 
-        window.multiplyWithWindowingTable(fftInput.data(), fftSize);
-        fft.performFrequencyOnlyForwardTransform(fftInput.data());
+        window->multiplyWithWindowingTable(fftInput.data(), (size_t) currentFftSize);
+        fft->performFrequencyOnlyForwardTransform(fftInput.data());
 
         double weightedFrequency = 0.0;
         double magnitudeSum = 0.0;
@@ -384,7 +479,7 @@ private:
         {
             const auto magnitude = juce::jmax(fftInput[(size_t) bin], 0.0f);
             const auto power = magnitude * magnitude;
-            const auto hz = (float) bin * (float) sampleRate / (float) fftSize;
+            const auto hz = (float) bin * (float) sampleRate / (float) currentFftSize;
 
             magnitudes[(size_t) bin] = magnitude;
             powerSpectrum[(size_t) bin] = power;
@@ -409,7 +504,7 @@ private:
         const auto rolloffTarget = powerSum * 0.85;
         for (int bin = 1; bin < bins; ++bin)
         {
-            const auto hz = (float) bin * (float) sampleRate / (float) fftSize;
+            const auto hz = (float) bin * (float) sampleRate / (float) currentFftSize;
             bandwidthAccum += magnitudes[(size_t) bin] * std::pow((double) hz - frame.centroidHz, 2.0);
             cumulativePower += powerSpectrum[(size_t) bin];
             if (frame.rolloffHz <= 0.0f && cumulativePower >= rolloffTarget)
@@ -439,7 +534,8 @@ private:
         }
         frame.spectralFlux = std::sqrt((float) fluxAccum);
 
-        frame.dominantHz = (float) dominantBin * (float) sampleRate / (float) fftSize;
+        frame.dominantHz = (float) dominantBin * (float) sampleRate / (float) currentFftSize;
+        frame.spectralLoudness = 10.0f * std::log10((float) powerSum + 1.0e-8f);
         frame.pitchHz = estimatePitchHz(frame.rms);
         if (frame.pitchHz <= 0.0f)
             frame.pitchHz = refinePeakFrequency(magnitudes, dominantBin);
@@ -453,7 +549,7 @@ private:
             std::vector<float> bandMagnitudes;
             for (int bin = 1; bin < bins; ++bin)
             {
-                const auto hz = (float) bin * (float) sampleRate / (float) fftSize;
+                const auto hz = (float) bin * (float) sampleRate / (float) currentFftSize;
                 if (hz >= bandEdges[(size_t) band] && hz < bandEdges[(size_t) band + 1u])
                     bandMagnitudes.push_back(magnitudes[(size_t) bin]);
             }
@@ -506,7 +602,7 @@ private:
         float chromaSum = 0.0f;
         for (int bin = 1; bin < bins; ++bin)
         {
-            const auto hz = (float) bin * (float) sampleRate / (float) fftSize;
+            const auto hz = (float) bin * (float) sampleRate / (float) currentFftSize;
             if (hz < 40.0f || hz > 5000.0f)
                 continue;
 
@@ -536,7 +632,7 @@ private:
     {
         const auto bins = (int) magnitudes.size();
         if (dominantBin <= 0 || dominantBin >= bins - 1)
-            return (float) dominantBin * (float) sampleRate / (float) fftSize;
+            return (float) dominantBin * (float) sampleRate / (float) currentFftSize;
 
         const auto left = safeLog(magnitudes[(size_t) dominantBin - 1] + 1.0e-6f);
         const auto center = safeLog(magnitudes[(size_t) dominantBin] + 1.0e-6f);
@@ -546,7 +642,7 @@ private:
         if (std::abs(denom) > 1.0e-6f)
             offset = 0.5f * (left - right) / denom;
         const auto interpolatedBin = (float) dominantBin + juce::jlimit(-0.5f, 0.5f, offset);
-        return interpolatedBin * (float) sampleRate / (float) fftSize;
+        return interpolatedBin * (float) sampleRate / (float) currentFftSize;
     }
 
     float estimatePitchHz(float rmsValue) const
@@ -559,8 +655,8 @@ private:
         if (maxHz <= minHz)
             return 0.0f;
 
-        const auto minLag = juce::jlimit(2, fftSize / 2, (int) std::floor(sampleRate / maxHz));
-        const auto maxLag = juce::jlimit(minLag + 1, fftSize - 2, (int) std::ceil(sampleRate / minHz));
+        const auto minLag = juce::jlimit(2, currentFftSize / 2, (int) std::floor(sampleRate / maxHz));
+        const auto maxLag = juce::jlimit(minLag + 1, currentFftSize - 2, (int) std::ceil(sampleRate / minHz));
         if (maxLag <= minLag)
             return 0.0f;
 
@@ -568,7 +664,7 @@ private:
         for (int tau = minLag; tau <= maxLag; ++tau)
         {
             double sum = 0.0;
-            for (int i = 0; i < fftSize - tau; ++i)
+            for (int i = 0; i < currentFftSize - tau; ++i)
             {
                 const auto diff = rollingFrame[(size_t) i] - rollingFrame[(size_t) (i + tau)];
                 sum += (double) diff * (double) diff;
@@ -627,8 +723,9 @@ private:
         return (float) sampleRate / lag;
     }
 
-    void pushFeatureFrame(const FeatureFrame& frame)
+    void pushFeatureFrame(FeatureFrame frame)
     {
+        frame.frameId = nextFrameId++;
         featureHistory[(size_t) historyWriteIndex] = frame;
         historyWriteIndex = (historyWriteIndex + 1) % historyPoints;
         historySize = juce::jmin(historySize + 1, historyPoints);
@@ -646,10 +743,22 @@ private:
         }
     }
 
+    void copyFrameIds(std::array<uint64_t, historyPoints>& dest) const
+    {
+        dest.fill(0);
+        const auto start = (historyWriteIndex - historySize + historyPoints) % historyPoints;
+        for (int i = 0; i < historySize; ++i)
+        {
+            const auto index = (start + i) % historyPoints;
+            dest[(size_t) i] = featureHistory[(size_t) index].frameId;
+        }
+    }
+
     void rebuildSnapshot()
     {
         Snapshot next;
         next.sampleRate = sampleRate;
+        next.fftSize = currentFftSize;
         next.validHistoryPoints = historySize;
 
         copyHistory(next.rmsHistory, &FeatureFrame::rms);
@@ -662,15 +771,23 @@ private:
         copyHistory(next.onsetHistory, &FeatureFrame::onsetStrength);
         copyHistory(next.dominantHzHistory, &FeatureFrame::dominantHz);
         copyHistory(next.pitchHzHistory, &FeatureFrame::pitchHz);
+        copyHistory(next.spectralLoudnessHistory, &FeatureFrame::spectralLoudness);
         copyHistory(next.chromaMeanHistory, &FeatureFrame::chromaMean);
         copyHistory(next.chromaEntropyHistory, &FeatureFrame::chromaEntropy);
         copyHistory(next.contrastHistory, &FeatureFrame::spectralContrast);
         copyHistory(next.mfcc1History, &FeatureFrame::mfcc1);
         copyHistory(next.mfcc2History, &FeatureFrame::mfcc2);
+        copyHistory(next.envelopeHistory, &FeatureFrame::envelope);
+        copyHistory(next.transientEnergyHistory, &FeatureFrame::transientEnergy);
+        copyHistory(next.spectralMotionHistory, &FeatureFrame::spectralMotion);
+        copyHistory(next.tonalStabilityHistory, &FeatureFrame::tonalStability);
+        copyHistory(next.textureDensityHistory, &FeatureFrame::textureDensity);
+        copyHistory(next.lowHighBalanceHistory, &FeatureFrame::lowHighBalance);
+        copyFrameIds(next.frameIds);
 
         for (int i = 0; i < waveformPoints; ++i)
         {
-            const auto index = juce::jlimit(0, fftSize - 1, (i * fftSize) / waveformPoints);
+            const auto index = juce::jlimit(0, currentFftSize - 1, (i * currentFftSize) / waveformPoints);
             next.waveform[(size_t) i] = rollingFrame[(size_t) index];
         }
 
@@ -688,12 +805,20 @@ private:
             next.onsetStrength = latest.onsetStrength;
             next.dominantHz = latest.dominantHz;
             next.pitchHz = latest.pitchHz;
+            next.spectralLoudness = latest.spectralLoudness;
             next.chromaMean = latest.chromaMean;
             next.chromaEntropy = latest.chromaEntropy;
             next.spectralContrast = latest.spectralContrast;
             next.mfcc1 = latest.mfcc1;
             next.mfcc2 = latest.mfcc2;
+            next.envelope = latest.envelope;
+            next.transientEnergy = latest.transientEnergy;
+            next.spectralMotion = latest.spectralMotion;
+            next.tonalStability = latest.tonalStability;
+            next.textureDensity = latest.textureDensity;
+            next.lowHighBalance = latest.lowHighBalance;
             next.peak = latest.peak;
+            next.latestFrameId = latest.frameId;
             next.hasSignal = latest.peak > 1.0e-4f;
         }
 
@@ -704,8 +829,8 @@ private:
     double sampleRate = 44100.0;
     juce::AbstractFifo ringFifo;
     juce::AudioBuffer<float> ringData;
-    juce::dsp::FFT fft;
-    juce::dsp::WindowingFunction<float> window;
+    std::unique_ptr<juce::dsp::FFT> fft;
+    std::unique_ptr<juce::dsp::WindowingFunction<float>> window;
     mutable juce::SpinLock snapshotLock;
     Snapshot snapshot;
     std::array<FeatureFrame, historyPoints> featureHistory {};
@@ -719,6 +844,10 @@ private:
     std::vector<std::vector<float>> melFilterBank;
     std::vector<std::vector<float>> dctMatrix;
     bool hasStableFrame = false;
+    int currentFftOrder = defaultFftOrder;
+    int currentFftSize = 1 << defaultFftOrder;
+    int currentHopSize = (1 << defaultFftOrder) / 4;
     int historyWriteIndex = 0;
     int historySize = 0;
+    uint64_t nextFrameId = 1;
 };

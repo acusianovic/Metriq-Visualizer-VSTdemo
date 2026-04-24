@@ -7,6 +7,32 @@
 class MetriqVisualizerPrototypeAudioProcessor final : public juce::AudioProcessor
 {
 public:
+    using APVTS = juce::AudioProcessorValueTreeState;
+
+    struct ParameterIds
+    {
+        static inline const juce::String preset { "visualPreset" };
+        static inline const juce::String normalizeMode { "normalizeMode" };
+        static inline const juce::String frameMode { "frameMode" };
+        static inline const juce::String fftOrder { "fftOrder" };
+        static inline const juce::String zoom { "zoom" };
+        static inline const juce::String orbitSpeed { "orbitSpeed" };
+        static inline const juce::String curve { "curve" };
+        static inline const juce::String glow { "glow" };
+        static inline const juce::String decay { "decay" };
+        static inline const juce::String motion { "motion" };
+        static inline const juce::String life { "life" };
+        static inline const juce::String bloom { "bloom" };
+        static inline const juce::String depth { "depth" };
+        static inline const juce::String reactivity { "reactivity" };
+        static inline const juce::String xMin { "xMin" };
+        static inline const juce::String xMax { "xMax" };
+        static inline const juce::String yMin { "yMin" };
+        static inline const juce::String yMax { "yMax" };
+        static inline const juce::String zMin { "zMin" };
+        static inline const juce::String zMax { "zMax" };
+    };
+
     MetriqVisualizerPrototypeAudioProcessor();
     ~MetriqVisualizerPrototypeAudioProcessor() override = default;
 
@@ -35,9 +61,16 @@ public:
 
     void updateAnalyzer();
     LiveFeatureExtractor::Snapshot getAnalyzerSnapshot() const;
+    void setAnalyzerFftOrder(int fftOrder);
+    int getAnalyzerFftOrder() const;
+    APVTS& getState() noexcept { return parameters; }
+    const APVTS& getState() const noexcept { return parameters; }
 
 private:
+    static APVTS::ParameterLayout createParameterLayout();
+
     LiveFeatureExtractor analyzer;
+    APVTS parameters;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MetriqVisualizerPrototypeAudioProcessor)
 };
