@@ -2,6 +2,12 @@
 
 This folder is a first native-plugin prototype for turning Metriq's visual language into a live audio plugin.
 
+
+https://github.com/user-attachments/assets/7dcba35a-e747-4fc1-8708-87bc778e79bc
+
+
+
+
 ## What it does today
 
 - Builds as a JUCE audio plugin target (`VST3` + `Standalone`)
